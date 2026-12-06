@@ -47,7 +47,11 @@ export const AdminDashboardPage: React.FC = () => {
       ]);
       setStats(statsRes);
       setAnalytics(analyticsRes);
-      setPendingLeaves(leavesRes.filter((l) => l.status === 'pending'));
+      setPendingLeaves(
+        leavesRes.filter(
+          (l) => l.status === 'pending' || l.status === 'withdrawal_requested',
+        ),
+      );
       setAnniversaries(annivRes);
       setTotalProjects(projRolesRes.count);
     } catch (err) {
@@ -61,13 +65,35 @@ export const AdminDashboardPage: React.FC = () => {
     loadData();
   }, [loadData]);
 
-  const handleQuickApprove = async (id: string) => {
+  useEffect(() => {
+    const onLiveNotification = () => {
+      leaveService
+        .getLeaves()
+        .then((leavesRes) =>
+          setPendingLeaves(
+            leavesRes.filter(
+              (l) => l.status === 'pending' || l.status === 'withdrawal_requested',
+            ),
+          ),
+        )
+        .catch(() => {});
+    };
+    window.addEventListener('hrhub:notification', onLiveNotification);
+    return () => window.removeEventListener('hrhub:notification', onLiveNotification);
+  }, []);
+
+  const handleQuickApprove = async (leave: LeaveRequest) => {
     try {
-      await leaveService.approveLeave(id);
-      showToast('Leave approved and balance updated.', 'success');
-      setPendingLeaves((prev) => prev.filter((l) => l.id !== id));
+      if (leave.status === 'withdrawal_requested') {
+        await leaveService.approveWithdrawal(leave.id);
+        showToast('Leave withdrawal approved.', 'success');
+      } else {
+        await leaveService.approveLeave(leave.id);
+        showToast('Leave approved and balance updated.', 'success');
+      }
+      setPendingLeaves((prev) => prev.filter((l) => l.id !== leave.id));
     } catch (err) {
-      showToast(extractApiError(err, 'Unable to approve leave.'), 'error');
+      showToast(extractApiError(err, 'Unable to process request.'), 'error');
     }
   };
 
@@ -216,9 +242,14 @@ export const AdminDashboardPage: React.FC = () => {
               {pendingLeaves.slice(0, 5).map((leave) => (
                 <div key={leave.id} className="py-3 flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <p className="text-sm font-semibold text-brand-900 truncate">
-                      {leave.employee_name || 'Employee'}
-                    </p>
+                    <div className="flex items-center gap-2">
+                      <p className="text-sm font-semibold text-brand-900 truncate">
+                        {leave.employee_name || 'Employee'}
+                      </p>
+                      {leave.status === 'withdrawal_requested' && (
+                        <Badge variant="brand">Withdrawal</Badge>
+                      )}
+                    </div>
                     <p className="text-xs text-slate-500">
                       {formatLeaveType(leave.leave_type)} · {formatDate(leave.start_date)} to{' '}
                       {formatDate(leave.end_date)}
@@ -228,9 +259,9 @@ export const AdminDashboardPage: React.FC = () => {
                     <Button
                       size="sm"
                       variant="accent"
-                      onClick={() => handleQuickApprove(leave.id)}
+                      onClick={() => handleQuickApprove(leave)}
                     >
-                      Approve
+                      {leave.status === 'withdrawal_requested' ? 'Approve Withdrawal' : 'Approve'}
                     </Button>
                     <Link to="/admin/leaves">
                       <Button size="sm" variant="outline">

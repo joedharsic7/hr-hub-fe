@@ -118,7 +118,7 @@ export const Sidebar: React.FC<{ mobileOpen: boolean; onClose: () => void }> = (
   return (
     <>
       {/* Desktop sidebar */}
-      <aside className="hidden lg:block shrink-0">{content}</aside>
+      <aside className="hidden lg:block shrink-0 sticky top-0 h-screen">{content}</aside>
 
       {/* Mobile overlay sidebar */}
       {mobileOpen && (

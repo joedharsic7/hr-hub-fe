@@ -17,7 +17,9 @@ export const AdminLeavesPage: React.FC = () => {
 
   const [leaves, setLeaves] = useState<LeaveRequest[]>([]);
   const [loading, setLoading] = useState(true);
-  const [filter, setFilter] = useState<'pending' | 'approved' | 'rejected' | 'all'>('pending');
+  const [filter, setFilter] = useState<
+    'pending' | 'withdrawal_requested' | 'approved' | 'rejected' | 'all'
+  >('pending');
   const [processingId, setProcessingId] = useState<string | null>(null);
 
   const [declineTarget, setDeclineTarget] = useState<LeaveRequest | null>(null);
@@ -39,9 +41,21 @@ export const AdminLeavesPage: React.FC = () => {
     loadLeaves();
   }, [loadLeaves]);
 
+  useEffect(() => {
+    const onLiveNotification = () => {
+      leaveService
+        .getLeaves()
+        .then((res) => setLeaves(res))
+        .catch(() => {});
+    };
+    window.addEventListener('hrhub:notification', onLiveNotification);
+    return () => window.removeEventListener('hrhub:notification', onLiveNotification);
+  }, []);
+
   const counts = useMemo(
     () => ({
       pending: leaves.filter((l) => l.status === 'pending').length,
+      withdrawal_requested: leaves.filter((l) => l.status === 'withdrawal_requested').length,
       approved: leaves.filter((l) => l.status === 'approved').length,
       rejected: leaves.filter((l) => l.status === 'rejected').length,
       all: leaves.length,
@@ -70,17 +84,39 @@ export const AdminLeavesPage: React.FC = () => {
     }
   };
 
+  const handleApproveWithdrawal = async (leave: LeaveRequest) => {
+    setProcessingId(leave.id);
+    try {
+      const updated = await leaveService.approveWithdrawal(leave.id);
+      setLeaves((prev) => prev.map((l) => (l.id === leave.id ? updated : l)));
+      showToast(
+        `Approved withdrawal for ${leave.employee_name || 'employee'}.`,
+        'success',
+      );
+    } catch (err) {
+      showToast(extractApiError(err, 'Could not approve withdrawal.'), 'error');
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
   const handleDeclineSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!declineTarget) return;
     setProcessingId(declineTarget.id);
     try {
-      const updated = await leaveService.rejectLeave(
-        declineTarget.id,
-        declineReason.trim() || 'Declined by administrator',
-      );
+      const reason = declineReason.trim() || 'Declined by administrator';
+      const updated =
+        declineTarget.status === 'withdrawal_requested'
+          ? await leaveService.declineWithdrawal(declineTarget.id, reason)
+          : await leaveService.rejectLeave(declineTarget.id, reason);
       setLeaves((prev) => prev.map((l) => (l.id === declineTarget.id ? updated : l)));
-      showToast('Leave request declined.', 'info');
+      showToast(
+        declineTarget.status === 'withdrawal_requested'
+          ? 'Withdrawal request declined.'
+          : 'Leave request declined.',
+        'info',
+      );
       setDeclineTarget(null);
       setDeclineReason('');
     } catch (err) {
@@ -107,6 +143,7 @@ export const AdminLeavesPage: React.FC = () => {
           onChange={(k) => setFilter(k as typeof filter)}
           tabs={[
             { key: 'pending', label: 'Pending', count: counts.pending },
+            { key: 'withdrawal_requested', label: 'Withdrawals', count: counts.withdrawal_requested },
             { key: 'approved', label: 'Approved', count: counts.approved },
             { key: 'rejected', label: 'Declined', count: counts.rejected },
             { key: 'all', label: 'All', count: counts.all },
@@ -140,6 +177,7 @@ export const AdminLeavesPage: React.FC = () => {
                 {filteredLeaves.map((leave) => {
                   const days = calculateInclusiveDays(leave.start_date, leave.end_date);
                   const isPending = leave.status === 'pending';
+                  const isWithdrawalPending = leave.status === 'withdrawal_requested';
                   return (
                     <tr key={leave.id} className="hover:bg-slate-50/70">
                       <td className="px-5 py-4">
@@ -163,6 +201,11 @@ export const AdminLeavesPage: React.FC = () => {
                       </td>
                       <td className="px-5 py-4 text-xs text-slate-600 max-w-xs">
                         <p className="line-clamp-2">{leave.reason}</p>
+                        {leave.withdrawal_reason && (
+                          <p className="text-brand-800 font-medium mt-1">
+                            Withdrawal reason: {leave.withdrawal_reason}
+                          </p>
+                        )}
                         {leave.rejection_reason && (
                           <p className="text-red-600 mt-1">Decline note: {leave.rejection_reason}</p>
                         )}
@@ -174,10 +217,12 @@ export const AdminLeavesPage: React.FC = () => {
                               ? 'accent'
                               : leave.status === 'rejected'
                                 ? 'danger'
-                                : 'neutral'
+                                : isWithdrawalPending
+                                  ? 'brand'
+                                  : 'neutral'
                           }
                         >
-                          {leave.status}
+                          {isWithdrawalPending ? 'Withdrawal Pending' : leave.status}
                         </Badge>
                       </td>
                       <td className="px-5 py-4 text-right">
@@ -191,6 +236,27 @@ export const AdminLeavesPage: React.FC = () => {
                               onClick={() => handleApprove(leave)}
                             >
                               Approve
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={processingId === leave.id}
+                              icon={<X className="w-3.5 h-3.5 text-red-600" />}
+                              onClick={() => setDeclineTarget(leave)}
+                            >
+                              Decline
+                            </Button>
+                          </div>
+                        ) : isWithdrawalPending ? (
+                          <div className="inline-flex items-center gap-2">
+                            <Button
+                              size="sm"
+                              variant="accent"
+                              isLoading={processingId === leave.id}
+                              icon={<Check className="w-3.5 h-3.5" />}
+                              onClick={() => handleApproveWithdrawal(leave)}
+                            >
+                              Approve Withdrawal
                             </Button>
                             <Button
                               size="sm"
@@ -223,7 +289,11 @@ export const AdminLeavesPage: React.FC = () => {
           setDeclineTarget(null);
           setDeclineReason('');
         }}
-        title="Decline Leave Request"
+        title={
+          declineTarget?.status === 'withdrawal_requested'
+            ? 'Decline Withdrawal Request'
+            : 'Decline Leave Request'
+        }
         subtitle={
           declineTarget
             ? `${declineTarget.employee_name || 'Employee'} · ${formatDate(

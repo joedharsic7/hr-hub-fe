@@ -345,7 +345,13 @@ export interface AttendanceLog {
 /* ---------------- Leaves ---------------- */
 
 export type LeaveType = 'CASUAL' | 'SICK' | 'EARNED' | 'WFH' | 'COMP_OFF';
-export type LeaveStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
+export type LeaveStatus =
+  | 'pending'
+  | 'approved'
+  | 'rejected'
+  | 'cancelled'
+  | 'withdrawal_requested'
+  | 'withdrawn';
 
 export interface LeaveRequest {
   id: string;
@@ -361,6 +367,8 @@ export interface LeaveRequest {
   applied_on: string | null;
   updated: string | null;
   rejection_reason: string | null;
+  previous_status?: string | null;
+  withdrawal_reason?: string | null;
 }
 
 export interface LeaveBalance {

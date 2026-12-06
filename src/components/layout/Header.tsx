@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Bell, LogOut, Menu, CheckCheck } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '@/context/AuthContext';
+import { useToast } from '@/context/ToastContext';
 import { notificationService } from '@/services/notificationService';
 import { formatRoleLabel } from '@/utils/format';
 import { formatDateTime } from '@/utils/date';
@@ -10,24 +11,52 @@ import type { NotificationItem } from '@/types';
 
 export const Header: React.FC<{ onOpenMenu: () => void }> = ({ onOpenMenu }) => {
   const { user, logout, isOwner } = useAuth();
+  const { showToast } = useToast();
   const navigate = useNavigate();
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const seenIdsRef = useRef<Set<string> | null>(null);
 
   useEffect(() => {
-    if (isOwner) return;
-    let active = true;
-    notificationService
-      .list()
-      .then((res) => {
-        if (active && Array.isArray(res)) setNotifications(res);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
+    if (isOwner || !user?.id) return;
+
+    seenIdsRef.current = null;
+
+    const handleIncoming = (items: NotificationItem[]) => {
+      setNotifications(items);
+
+      if (seenIdsRef.current === null) {
+        seenIdsRef.current = new Set(items.map((item) => item.id));
+        return;
+      }
+
+      const newlyArrived = items.filter(
+        (item) => !item.is_read && !seenIdsRef.current?.has(item.id),
+      );
+
+      items.forEach((item) => seenIdsRef.current?.add(item.id));
+
+      newlyArrived.forEach((item) => {
+        const variant =
+          item.notification_type === 'leave_rejected' ||
+          item.notification_type === 'leave_withdrawal_rejected'
+            ? 'error'
+            : item.notification_type === 'leave_requested' ||
+                item.notification_type === 'leave_withdrawal_requested'
+              ? 'info'
+              : 'success';
+        showToast(`${item.title}: ${item.message}`, variant);
+        window.dispatchEvent(new CustomEvent('hrhub:notification', { detail: item }));
+      });
     };
-  }, [isOwner]);
+
+    const unsubscribe = notificationService.subscribeToStream(handleIncoming);
+
+    return () => {
+      unsubscribe();
+    };
+  }, [isOwner, showToast, user?.id]);
 
   useEffect(() => {
     const onClickOutside = (e: MouseEvent) => {
@@ -45,6 +74,18 @@ export const Header: React.FC<{ onOpenMenu: () => void }> = ({ onOpenMenu }) => 
     try {
       await notificationService.markAllRead();
       setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleMarkOneRead = async (notif: NotificationItem) => {
+    if (notif.is_read) return;
+    try {
+      await notificationService.markOneRead(notif.id);
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === notif.id ? { ...n, is_read: true } : n)),
+      );
     } catch {
       // ignore
     }
@@ -110,9 +151,12 @@ export const Header: React.FC<{ onOpenMenu: () => void }> = ({ onOpenMenu }) => 
                     <p className="p-4 text-xs text-slate-500 text-center">No notifications yet.</p>
                   ) : (
                     notifications.slice(0, 10).map((n) => (
-                      <div
+                      <button
                         key={n.id}
-                        className={`px-4 py-3 text-xs ${n.is_read ? 'bg-white' : 'bg-accent-50/40'}`}
+                        type="button"
+                        onClick={() => handleMarkOneRead(n)}
+                        className={`w-full text-left px-4 py-3 text-xs transition-colors hover:bg-slate-50 ${n.is_read ? 'bg-white' : 'bg-accent-50/40'
+                          }`}
                       >
                         <p className="font-semibold text-brand-900">{n.title}</p>
                         <p className="text-slate-600 mt-0.5">{n.message}</p>
@@ -121,7 +165,7 @@ export const Header: React.FC<{ onOpenMenu: () => void }> = ({ onOpenMenu }) => 
                             {formatDateTime(n.created_at || n.created)}
                           </p>
                         )}
-                      </div>
+                      </button>
                     ))
                   )}
                 </div>

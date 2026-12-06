@@ -30,6 +30,9 @@ export const LeavesPage: React.FC = () => {
 
   const [applyOpen, setApplyOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [withdrawTarget, setWithdrawTarget] = useState<LeaveRequest | null>(null);
+  const [withdrawReason, setWithdrawReason] = useState('');
+  const [withdrawing, setWithdrawing] = useState(false);
   const today = toISODate(new Date());
   const [form, setForm] = useState({
     leave_type: 'CASUAL' as LeaveType,
@@ -57,6 +60,19 @@ export const LeavesPage: React.FC = () => {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    const onLiveNotification = () => {
+      Promise.all([leaveService.getBalances(), leaveService.getLeaves()])
+        .then(([balRes, reqRes]) => {
+          setBalances(balRes);
+          setRequests(reqRes);
+        })
+        .catch(() => {});
+    };
+    window.addEventListener('hrhub:notification', onLiveNotification);
+    return () => window.removeEventListener('hrhub:notification', onLiveNotification);
+  }, []);
 
   const totals = useMemo(() => {
     return balances.reduce(
@@ -102,6 +118,23 @@ export const LeavesPage: React.FC = () => {
       showToast(extractApiError(err, 'Failed to submit leave request.'), 'error');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleWithdrawSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!withdrawTarget) return;
+    setWithdrawing(true);
+    try {
+      await leaveService.withdrawLeave(withdrawTarget.id, withdrawReason.trim() || undefined);
+      showToast('Withdrawal request sent to admin for approval.', 'info');
+      setWithdrawTarget(null);
+      setWithdrawReason('');
+      await loadData();
+    } catch (err) {
+      showToast(extractApiError(err, 'Failed to request withdrawal.'), 'error');
+    } finally {
+      setWithdrawing(false);
     }
   };
 
@@ -193,11 +226,17 @@ export const LeavesPage: React.FC = () => {
                   <th className="px-5 py-3.5">Reason</th>
                   <th className="px-5 py-3.5">Status</th>
                   <th className="px-5 py-3.5">Reviewer Note</th>
+                  <th className="px-5 py-3.5 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {requests.map((req) => {
                   const days = calculateInclusiveDays(req.start_date, req.end_date);
+                  const canWithdraw = req.status === 'pending' || req.status === 'approved';
+                  const statusLabel =
+                    req.status === 'withdrawal_requested'
+                      ? 'Withdrawal Pending'
+                      : req.status;
                   return (
                     <tr key={req.id}>
                       <td className="px-5 py-3.5">
@@ -217,18 +256,37 @@ export const LeavesPage: React.FC = () => {
                               ? 'accent'
                               : req.status === 'rejected'
                                 ? 'danger'
-                                : 'neutral'
+                                : req.status === 'withdrawal_requested'
+                                  ? 'brand'
+                                  : 'neutral'
                           }
                         >
-                          {req.status}
+                          {statusLabel}
                         </Badge>
                       </td>
                       <td className="px-5 py-3.5 text-xs text-slate-500">
-                        {req.rejection_reason
-                          ? req.rejection_reason
-                          : req.approver_name
-                            ? `Approved by ${req.approver_name}`
-                            : 'Awaiting review'}
+                        {req.status === 'withdrawal_requested'
+                          ? 'Pending admin withdrawal approval'
+                          : req.status === 'withdrawn'
+                            ? 'Withdrawal approved'
+                            : req.rejection_reason
+                              ? req.rejection_reason
+                              : req.approver_name
+                                ? `Approved by ${req.approver_name}`
+                                : 'Awaiting review'}
+                      </td>
+                      <td className="px-5 py-3.5 text-right">
+                        {canWithdraw ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setWithdrawTarget(req)}
+                          >
+                            Withdraw
+                          </Button>
+                        ) : (
+                          <span className="text-xs text-slate-400">—</span>
+                        )}
                       </td>
                     </tr>
                   );
@@ -306,6 +364,53 @@ export const LeavesPage: React.FC = () => {
             </Button>
             <Button type="submit" variant="accent" isLoading={submitting}>
               Submit Request
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        isOpen={Boolean(withdrawTarget)}
+        onClose={() => {
+          setWithdrawTarget(null);
+          setWithdrawReason('');
+        }}
+        title="Withdraw Leave Request"
+        subtitle={
+          withdrawTarget
+            ? `${formatLeaveType(withdrawTarget.leave_type)} · ${formatDate(
+                withdrawTarget.start_date,
+              )} to ${formatDate(withdrawTarget.end_date)}`
+            : undefined
+        }
+      >
+        <form onSubmit={handleWithdrawSubmit} className="space-y-4">
+          <p className="text-xs text-slate-600">
+            Your withdrawal request will be sent to an administrator for approval.
+            {withdrawTarget?.status === 'approved'
+              ? ' Once approved, deducted leave days will be restored to your balance.'
+              : ''}
+          </p>
+          <Textarea
+            label="Withdrawal Reason (Optional)"
+            rows={3}
+            value={withdrawReason}
+            onChange={(e) => setWithdrawReason(e.target.value)}
+            placeholder="Let your admin know why you are withdrawing this leave..."
+          />
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setWithdrawTarget(null);
+                setWithdrawReason('');
+              }}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" isLoading={withdrawing}>
+              Request Withdrawal
             </Button>
           </div>
         </form>

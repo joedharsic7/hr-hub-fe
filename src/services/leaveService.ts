@@ -3,6 +3,7 @@ import type {
   CreateLeavePayload,
   LeaveBalance,
   LeaveRequest,
+  LeaveType,
 } from '@/types';
 
 export const leaveService = {
@@ -16,8 +17,26 @@ export const leaveService = {
     return data;
   },
 
-  async getBalances(): Promise<LeaveBalance[]> {
-    const { data } = await apiClient.get<LeaveBalance[]>('/leaves/balances/');
+  async getBalances(userId?: string): Promise<LeaveBalance[]> {
+    const { data } = await apiClient.get<LeaveBalance[]>('/leaves/balances/', {
+      params: userId ? { user_id: userId } : undefined,
+    });
+    return data;
+  },
+
+  async allocateBalance(payload: {
+    employee_id: string;
+    leave_type: LeaveType;
+    days: number;
+  }): Promise<LeaveBalance> {
+    const { data } = await apiClient.post<LeaveBalance>('/leaves/balances/allocate/', payload);
+    return data;
+  },
+
+  async accrueMonthly(): Promise<{ status: string; users_synced: number }> {
+    const { data } = await apiClient.post<{ status: string; users_synced: number }>(
+      '/leaves/accrue-monthly/',
+    );
     return data;
   },
 
@@ -39,6 +58,25 @@ export const leaveService = {
   async cancelLeave(id: string): Promise<LeaveRequest> {
     const { data } = await apiClient.patch<LeaveRequest>(`/leaves/${id}/`, {
       status: 'cancelled',
+    });
+    return data;
+  },
+
+  async withdrawLeave(id: string, reason?: string): Promise<LeaveRequest> {
+    const { data } = await apiClient.post<LeaveRequest>(`/leaves/${id}/withdraw/`, {
+      reason: reason || undefined,
+    });
+    return data;
+  },
+
+  async approveWithdrawal(id: string): Promise<LeaveRequest> {
+    const { data } = await apiClient.post<LeaveRequest>(`/leaves/${id}/approve-withdrawal/`);
+    return data;
+  },
+
+  async declineWithdrawal(id: string, reason: string): Promise<LeaveRequest> {
+    const { data } = await apiClient.post<LeaveRequest>(`/leaves/${id}/decline-withdrawal/`, {
+      reason,
     });
     return data;
   },

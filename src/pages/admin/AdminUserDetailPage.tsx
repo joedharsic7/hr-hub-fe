@@ -8,21 +8,28 @@ import {
   Clock,
   FileText,
   MapPin,
+  Plus,
 } from 'lucide-react';
 import { attendanceService } from '@/services/attendanceService';
+import { leaveService } from '@/services/leaveService';
 import { timesheetService } from '@/services/timesheetService';
 import { userService } from '@/services/userService';
 import { useToast } from '@/context/ToastContext';
+import { TimesheetTable } from '@/components/timesheet/TimesheetTable';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { EmptyState, Spinner, Tabs } from '@/components/ui/Feedback';
+import { Input, Select } from '@/components/ui/FormControls';
+import { Modal } from '@/components/ui/Modal';
 import { StatCard } from '@/components/ui/StatCard';
 import { formatDate, formatTime, getMonthDaysGrid } from '@/utils/date';
-import { extractApiError, formatWorkType } from '@/utils/format';
+import { extractApiError, formatLeaveType } from '@/utils/format';
 import type {
   AttendanceLog,
   BasicUser,
+  LeaveBalance,
+  LeaveType,
   TimesheetEntry,
   UserTimesheetMapping,
 } from '@/types';
@@ -34,12 +41,17 @@ export const AdminUserDetailPage: React.FC = () => {
   const initialProjectName = searchParams.get('projectName') || '';
   const { showToast } = useToast();
 
-  const [activeTab, setActiveTab] = useState<'timesheets' | 'attendance'>('timesheets');
+  const [activeTab, setActiveTab] = useState<'timesheets' | 'attendance' | 'leaves'>('timesheets');
   const [loading, setLoading] = useState(true);
   const [userInfo, setUserInfo] = useState<BasicUser | null>(null);
   const [userProjectIds, setUserProjectIds] = useState<string[]>([]);
   const [timesheets, setTimesheets] = useState<TimesheetEntry[]>([]);
   const [attendanceLogs, setAttendanceLogs] = useState<AttendanceLog[]>([]);
+  const [leaveBalances, setLeaveBalances] = useState<LeaveBalance[]>([]);
+  const [grantOpen, setGrantOpen] = useState(false);
+  const [grantType, setGrantType] = useState<LeaveType>('EARNED');
+  const [grantDays, setGrantDays] = useState('1');
+  const [granting, setGranting] = useState(false);
 
   const [scopeToProject, setScopeToProject] = useState(Boolean(initialUserProjectId));
   const [selectedMonth, setSelectedMonth] = useState(() => {
@@ -57,11 +69,13 @@ export const AdminUserDetailPage: React.FC = () => {
     if (!userId) return;
     setLoading(true);
     try {
-      const [basicUsers, mappingsRes, allAttendance] = await Promise.all([
+      const [basicUsers, mappingsRes, allAttendance, balancesRes] = await Promise.all([
         userService.listBasicUsers(),
         timesheetService.getUserTimesheetMappings(),
         attendanceService.getLogs(),
+        leaveService.getBalances(userId),
       ]);
+      setLeaveBalances(balancesRes);
 
       const foundUser = basicUsers.find((u) => u.id === userId) || null;
       setUserInfo(foundUser);
@@ -128,6 +142,26 @@ export const AdminUserDetailPage: React.FC = () => {
     year: 'numeric',
   });
 
+  const handleGrantLeave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!userId) return;
+    setGranting(true);
+    try {
+      const updated = await leaveService.allocateBalance({
+        employee_id: userId,
+        leave_type: grantType,
+        days: Number(grantDays),
+      });
+      setLeaveBalances((prev) => prev.map((b) => (b.leave_type === updated.leave_type ? updated : b)));
+      showToast(`Updated ${formatLeaveType(grantType)} balance.`, 'success');
+      setGrantOpen(false);
+    } catch (err) {
+      showToast(extractApiError(err, 'Failed to allocate leave days.'), 'error');
+    } finally {
+      setGranting(false);
+    }
+  };
+
   if (loading) return <Spinner label="Loading user timesheets & attendance..." />;
 
   return (
@@ -154,42 +188,17 @@ export const AdminUserDetailPage: React.FC = () => {
 
         <Tabs
           activeKey={activeTab}
-          onChange={(k) => setActiveTab(k as 'timesheets' | 'attendance')}
+          onChange={(k) => setActiveTab(k as 'timesheets' | 'attendance' | 'leaves')}
           tabs={[
             { key: 'timesheets', label: 'Timesheets', count: timesheets.length },
             { key: 'attendance', label: 'Attendance', count: attendanceLogs.length },
+            { key: 'leaves', label: 'Leave Balances', count: leaveBalances.length },
           ]}
         />
       </div>
 
       {activeTab === 'timesheets' ? (
         <div className="space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <input
-                type="month"
-                value={selectedMonth}
-                onChange={(e) => setSelectedMonth(e.target.value)}
-                className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-brand-900 focus:border-accent-600 focus:outline-none"
-              />
-              {initialUserProjectId && (
-                <button
-                  type="button"
-                  onClick={() => setScopeToProject((v) => !v)}
-                  className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                    scopeToProject
-                      ? 'bg-accent-50 border-accent-300 text-accent-800'
-                      : 'bg-white border-slate-300 text-slate-700'
-                  }`}
-                >
-                  {scopeToProject
-                    ? `Filtered: ${initialProjectName || 'Selected Project'}`
-                    : 'Showing All Projects'}
-                </button>
-              )}
-            </div>
-          </div>
-
           <div className="grid sm:grid-cols-3 gap-4">
             <StatCard
               label="Total Hours Logged"
@@ -211,61 +220,38 @@ export const AdminUserDetailPage: React.FC = () => {
             />
           </div>
 
-          <Card padding="none" className="overflow-hidden">
-            {timesheets.length === 0 ? (
-              <div className="p-6">
-                <EmptyState
-                  icon={Clock}
-                  title="No timesheets for this period"
-                  description="Try choosing another month or switching project scope."
-                />
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead className="bg-slate-50/80 border-b border-slate-100 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                    <tr>
-                      <th className="px-5 py-3.5">Date</th>
-                      <th className="px-5 py-3.5">Project</th>
-                      <th className="px-5 py-3.5">Task</th>
-                      <th className="px-5 py-3.5">Type</th>
-                      <th className="px-5 py-3.5">Duration</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {timesheets.map((ts) => (
-                      <tr key={ts.id} className="hover:bg-slate-50/60">
-                        <td className="px-5 py-3.5 text-xs font-medium text-brand-900">
-                          {formatDate(ts.date)}
-                        </td>
-                        <td className="px-5 py-3.5 text-xs font-semibold text-accent-700">
-                          {ts.project_name || '—'}
-                        </td>
-                        <td className="px-5 py-3.5">
-                          <p className="text-sm font-medium text-brand-900">
-                            {ts.task_name || formatWorkType(ts.work_type)}
-                          </p>
-                          {ts.description && (
-                            <p className="text-xs text-slate-500 line-clamp-1">{ts.description}</p>
-                          )}
-                        </td>
-                        <td className="px-5 py-3.5">
-                          <Badge variant={ts.work_type === 'working' ? 'accent' : 'neutral'}>
-                            {formatWorkType(ts.work_type)}
-                          </Badge>
-                        </td>
-                        <td className="px-5 py-3.5 text-xs font-bold text-brand-900">
-                          {ts.duration != null ? `${ts.duration} h` : '—'}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Card>
+          <TimesheetTable
+            selectedMonth={selectedMonth}
+            onMonthChange={setSelectedMonth}
+            timesheets={timesheets}
+            totalDuration={totalHours}
+            leaveDays={leaveDays}
+            subtitle={
+              scopeToProject && initialProjectName ? initialProjectName : 'PROJECT'
+            }
+            title="Detailed View"
+            readOnly
+            showProjectColumn={!(scopeToProject && initialUserProjectId)}
+            headerControls={
+              initialUserProjectId ? (
+                <button
+                  type="button"
+                  onClick={() => setScopeToProject((v) => !v)}
+                  className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    scopeToProject
+                      ? 'bg-accent-50 border-accent-300 text-accent-800'
+                      : 'bg-white border-slate-300 text-slate-700'
+                  }`}
+                >
+                  {scopeToProject
+                    ? `Filtered: ${initialProjectName || 'Selected Project'}`
+                    : 'Showing All Projects'}
+                </button>
+              ) : undefined
+            }
+          />
         </div>
-      ) : (
+      ) : activeTab === 'attendance' ? (
         <div className="space-y-6">
           {/* Calendar View */}
           <Card>
@@ -415,6 +401,81 @@ export const AdminUserDetailPage: React.FC = () => {
               </div>
             )}
           </Card>
+        </div>
+      ) : (
+        <div className="space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-brand-900">Employee Leave Balances</h2>
+              <p className="text-xs text-slate-500">
+                Earned Leave (+1/month) and Sick Leave (+1/month) accrue automatically.
+              </p>
+            </div>
+            <Button
+              variant="accent"
+              size="sm"
+              icon={<Plus className="w-4 h-4" />}
+              onClick={() => setGrantOpen(true)}
+            >
+              Adjust Leave Days
+            </Button>
+          </div>
+
+          <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            {leaveBalances.map((b) => (
+              <Card key={b.id} padding="sm" className="space-y-2">
+                <p className="text-xs font-semibold text-slate-500">
+                  {formatLeaveType(b.leave_type)}
+                </p>
+                <div className="flex items-baseline justify-between">
+                  <span className="text-2xl font-bold text-brand-900">{b.remaining_days}</span>
+                  <span className="text-[11px] text-slate-500">available</span>
+                </div>
+                <div className="text-[11px] text-slate-500 flex justify-between pt-1 border-t border-slate-100">
+                  <span>Used: {b.used_days}</span>
+                  <span>Total: {b.total_days}</span>
+                </div>
+              </Card>
+            ))}
+          </div>
+
+          <Modal
+            isOpen={grantOpen}
+            onClose={() => setGrantOpen(false)}
+            title="Adjust Leave Balance"
+            subtitle={`Add or adjust leave days for ${userInfo?.name || 'employee'}.`}
+          >
+            <form onSubmit={handleGrantLeave} className="space-y-4">
+              <Select
+                label="Leave Type"
+                value={grantType}
+                onChange={(e) => setGrantType(e.target.value as LeaveType)}
+                options={[
+                  { label: 'Earned Leave', value: 'EARNED' },
+                  { label: 'Sick Leave', value: 'SICK' },
+                  { label: 'Casual Leave', value: 'CASUAL' },
+                  { label: 'Work From Home', value: 'WFH' },
+                  { label: 'Comp Off', value: 'COMP_OFF' },
+                ]}
+              />
+              <Input
+                label="Days to Add (use negative to deduct)"
+                type="number"
+                step="0.5"
+                required
+                value={grantDays}
+                onChange={(e) => setGrantDays(e.target.value)}
+              />
+              <div className="flex justify-end gap-2 pt-2">
+                <Button type="button" variant="outline" onClick={() => setGrantOpen(false)}>
+                  Cancel
+                </Button>
+                <Button type="submit" variant="accent" isLoading={granting}>
+                  Save Balance
+                </Button>
+              </div>
+            </form>
+          </Modal>
         </div>
       )}
     </div>
